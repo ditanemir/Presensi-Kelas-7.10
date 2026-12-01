@@ -807,6 +807,7 @@
         let lastSyncTimeLabel = '';
         let isSyncInProgress = false;
         let autoSyncTimerId = null;
+        let lastKnownTodayStr = '';
 
         // =========================================================================
         // UTILITAS TANGGAL & NAMA
@@ -817,6 +818,61 @@
             const m = String(now.getMonth() + 1).padStart(2, '0');
             const d = String(now.getDate()).padStart(2, '0');
             return `${y}-${m}-${d}`;
+        }
+
+        function ensureCurrentDateRolledOver(forceInit = false) {
+            const currentToday = getTodayISO();
+            if (!forceInit && lastKnownTodayStr === currentToday) return false;
+
+            const prevToday = lastKnownTodayStr;
+            lastKnownTodayStr = currentToday;
+            const [yStr, mStr] = currentToday.split('-');
+
+            // Perbarui label tanggal hari ini di header
+            const headerTodayEl = document.getElementById('header-today-label');
+            if (headerTodayEl) headerTodayEl.textContent = formatFullDateID(currentToday);
+
+            // Perbarui pemilih tanggal harian jika masih di mode hari-ini atau masih mengikuti tanggal kemarin
+            const filterTanggalEl = document.getElementById('filter-tanggal');
+            if (filterTanggalEl && (forceInit || currentRekapMode === 'hari-ini' || filterTanggalEl.value === prevToday || !filterTanggalEl.value)) {
+                filterTanggalEl.value = currentToday;
+            }
+
+            // Pastikan opsi tahun tersedia dan otomatis arahkan ke bulan & tahun baru saat pergantian bulan/tahun
+            const bulanSelect = document.getElementById('filter-bulan-select');
+            const tahunSelect = document.getElementById('filter-tahun-select');
+            if (tahunSelect) {
+                if (!Array.from(tahunSelect.options).some(o => o.value === yStr)) {
+                    const opt = document.createElement('option');
+                    opt.value = yStr;
+                    opt.textContent = yStr;
+                    tahunSelect.appendChild(opt);
+                }
+                if (forceInit || (prevToday && prevToday.slice(0, 4) !== yStr)) {
+                    tahunSelect.value = yStr;
+                }
+            }
+            if (bulanSelect && (forceInit || (prevToday && prevToday.slice(0, 7) !== currentToday.slice(0, 7)))) {
+                bulanSelect.value = mStr;
+            }
+
+            // Perbarui tanggal default pada menu Perbaikan & Libur Panjang jika belum diubah manual
+            const manualDateEl = document.getElementById('page-manual-date');
+            if (manualDateEl && (forceInit || manualDateEl.value === prevToday)) {
+                manualDateEl.value = currentToday;
+                updatePageManualCurrentStatus();
+            }
+
+            const holStartEl = document.getElementById('holiday-start-date');
+            const holEndEl = document.getElementById('holiday-end-date');
+            if (holStartEl && (forceInit || holStartEl.value === prevToday)) {
+                holStartEl.value = currentToday;
+            }
+            if (holEndEl && (forceInit || holEndEl.value === prevToday)) {
+                holEndEl.value = currentToday;
+            }
+
+            return true;
         }
 
         function formatFullDateID(dateStr) {
@@ -1270,14 +1326,22 @@
         function startAutoBackgroundSync() {
             if (autoSyncTimerId) clearInterval(autoSyncTimerId);
             autoSyncTimerId = setInterval(() => {
+                ensureCurrentDateRolledOver(false);
                 if (document.visibilityState === 'visible' && !isDemoMode) {
                     syncGoogleSheetCore(getSavedSheetUrl(), { silent: true, closeModalOnSuccess: false });
+                } else {
+                    refreshAllViews();
                 }
             }, AUTO_SYNC_INTERVAL_MS);
 
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible' && !isDemoMode) {
-                    syncGoogleSheetCore(getSavedSheetUrl(), { silent: true, closeModalOnSuccess: false });
+                if (document.visibilityState === 'visible') {
+                    ensureCurrentDateRolledOver(false);
+                    if (!isDemoMode) {
+                        syncGoogleSheetCore(getSavedSheetUrl(), { silent: true, closeModalOnSuccess: false });
+                    } else {
+                        refreshAllViews();
+                    }
                 }
             });
         }
@@ -1368,18 +1432,18 @@
                     return `${y}-${m}-${d}`;
                 }
 
-                // Format DD/MM/YYYY atau MM/DD/YYYY
+                // Format MM/DD/YYYY (Bulan/Tanggal/Tahun sesuai Google Spreadsheet)
                 const slashMatch = str.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
                 if (slashMatch) {
                     const p1 = parseInt(slashMatch[1], 10);
                     const p2 = parseInt(slashMatch[2], 10);
                     const y = slashMatch[3];
-                    // Jika p1 > 12 pasti DD/MM/YYYY, jika p2 > 12 pasti MM/DD/YYYY, default Indonesia DD/MM/YYYY
-                    let day = p1;
-                    let month = p2;
-                    if (p2 > 12 && p1 <= 12) {
-                        month = p1;
-                        day = p2;
+                    // Prioritaskan format MM/DD/YYYY (Bulan/Tanggal/Tahun); jika p1 > 12 fallback ke DD/MM/YYYY
+                    let month = p1;
+                    let day = p2;
+                    if (p1 > 12 && p2 <= 12) {
+                        day = p1;
+                        month = p2;
                     }
                     return `${y}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
                 }
@@ -1399,20 +1463,20 @@
         function parseTimestampToEpochMs(rawTimestamp, rowIndex) {
             if (!rawTimestamp) return rowIndex;
             const str = String(rawTimestamp).trim();
-            // Format DD/MM/YYYY HH:MM:SS atau YYYY-MM-DD HH:MM:SS
-            const dmyTime = str.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
-            if (dmyTime) {
-                let p1 = parseInt(dmyTime[1], 10);
-                let p2 = parseInt(dmyTime[2], 10);
-                const y = parseInt(dmyTime[3], 10);
-                let day = p1, month = p2;
-                if (p2 > 12 && p1 <= 12) {
-                    month = p1;
-                    day = p2;
+            // Format MM/DD/YYYY HH:MM:SS (Bulan/Tanggal/Tahun) atau YYYY-MM-DD HH:MM:SS
+            const mdyTime = str.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?:[,\s]+(\d{1,2})[:.](\d{2})(?:[:.](\d{2}))?)?/);
+            if (mdyTime) {
+                let p1 = parseInt(mdyTime[1], 10);
+                let p2 = parseInt(mdyTime[2], 10);
+                const y = parseInt(mdyTime[3], 10);
+                let month = p1, day = p2;
+                if (p1 > 12 && p2 <= 12) {
+                    day = p1;
+                    month = p2;
                 }
-                const hh = parseInt(dmyTime[4] || '0', 10);
-                const mm = parseInt(dmyTime[5] || '0', 10);
-                const ss = parseInt(dmyTime[6] || '0', 10);
+                const hh = parseInt(mdyTime[4] || '0', 10);
+                const mm = parseInt(mdyTime[5] || '0', 10);
+                const ss = parseInt(mdyTime[6] || '0', 10);
                 return new Date(y, month - 1, day, hh, mm, ss).getTime() + rowIndex;
             }
             const parsed = Date.parse(str);
@@ -1637,16 +1701,6 @@
             // Tarik pembaruan Google Form terbaru secara otomatis setiap kali memilih tanggal tertentu
             if (!isDemoMode) {
                 await syncGoogleSheetCore(getSavedSheetUrl(), { silent: true, closeModalOnSuccess: false });
-            }
-        }
-
-        function handleDateChange() {
-            const selectedDate = document.getElementById('filter-tanggal').value;
-            const todayStr = getTodayISO();
-            if (selectedDate === todayStr) {
-                switchRekapMode('hari-ini');
-            } else {
-                switchRekapMode('tanggal');
             }
         }
 
@@ -2298,6 +2352,7 @@
         // PENYEGARAN SEMUA TAMPILAN & INISIALISASI SAAT HALAMAN DIMUAT
         // =========================================================================
         function refreshAllViews() {
+            ensureCurrentDateRolledOver(false);
             renderDashboard();
             refreshRekapViews();
             renderOverridesTable();
@@ -2306,30 +2361,14 @@
         }
 
         window.addEventListener('DOMContentLoaded', async () => {
-            const todayStr = getTodayISO();
-            const [yStr, mStr] = todayStr.split('-');
-
-            document.getElementById('filter-tanggal').value = todayStr;
             document.getElementById('input-sheet-url').value = getSavedSheetUrl();
-
-            const bulanSelect = document.getElementById('filter-bulan-select');
-            const tahunSelect = document.getElementById('filter-tahun-select');
-            if (bulanSelect) bulanSelect.value = mStr;
-            if (tahunSelect) {
-                if (!Array.from(tahunSelect.options).some(o => o.value === yStr)) {
-                    const opt = document.createElement('option');
-                    opt.value = yStr;
-                    opt.textContent = yStr;
-                    tahunSelect.appendChild(opt);
-                }
-                tahunSelect.value = yStr;
-            }
 
             loadClassIdentity();
             loadManualOverrides();
             loadHolidayRanges();
             initPageManualForm();
             initHolidayForm();
+            ensureCurrentDateRolledOver(true);
 
             allAttendanceRecords = [];
             isDemoMode = false;
