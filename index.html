@@ -1378,28 +1378,47 @@
             reader.readAsText(file);
         }
 
-        function splitDelimitedLine(line, delimiter) {
-            const result = [];
+        // Parser CSV/TSV penuh yang aman terhadap baris baru (multiline) di dalam tanda kutip
+        function parseDelimitedRows(text, delimiter) {
+            const rows = [];
+            let row = [];
             let current = '';
             let inQuotes = false;
-            for (let i = 0; i < line.length; i++) {
-                const ch = line[i];
+
+            for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                const next = text[i + 1];
+
                 if (ch === '"') {
-                    if (inQuotes && line[i + 1] === '"') {
+                    if (inQuotes && next === '"') {
                         current += '"';
                         i++;
                     } else {
                         inQuotes = !inQuotes;
                     }
                 } else if (ch === delimiter && !inQuotes) {
-                    result.push(current.trim());
+                    row.push(current.trim());
+                    current = '';
+                } else if ((ch === '\n' || (ch === '\r' && next === '\n')) && !inQuotes) {
+                    if (ch === '\r') i++;
+                    row.push(current.trim());
+                    if (row.some(cell => cell.length > 0)) {
+                        rows.push(row);
+                    }
+                    row = [];
                     current = '';
                 } else {
                     current += ch;
                 }
             }
-            result.push(current.trim());
-            return result;
+
+            if (current.length > 0 || row.length > 0) {
+                row.push(current.trim());
+                if (row.some(cell => cell.length > 0)) {
+                    rows.push(row);
+                }
+            }
+            return rows;
         }
 
         function normalizeDateValue(rawDate, rawTimestamp) {
@@ -1494,14 +1513,15 @@
         }
 
         function parseAndLoadDelimitedText(text) {
-            const lines = text.split(/\r?\n/).filter(l => l.trim().length > 0);
-            if (lines.length < 2) {
+            const firstLine = (text.split(/\r?\n/)[0] || '');
+            const delimiter = firstLine.includes('\t') ? '\t' : ',';
+            const rows = parseDelimitedRows(text, delimiter);
+            if (rows.length < 2) {
                 allAttendanceRecords = [];
                 return 0;
             }
 
-            const delimiter = lines[0].includes('\t') ? '\t' : ',';
-            const headers = splitDelimitedLine(lines[0], delimiter).map(h => h.toLowerCase());
+            const headers = rows[0].map(h => h.toLowerCase());
 
             const idxTimestamp = headers.findIndex(h => h.includes('timestamp') || h.includes('waktu') || h.includes('cap waktu'));
             const idxNama = headers.findIndex(h => h.includes('nama'));
@@ -1511,8 +1531,8 @@
             const idxDoc = headers.findIndex(h => h.includes('surat') || h.includes('dokumen') || h.includes('bukti'));
 
             const parsed = [];
-            for (let i = 1; i < lines.length; i++) {
-                const cols = splitDelimitedLine(lines[i], delimiter);
+            for (let i = 1; i < rows.length; i++) {
+                const cols = rows[i];
                 const namaVal = idxNama >= 0 ? cols[idxNama] : (cols[1] || '');
                 if (!namaVal) continue;
 
